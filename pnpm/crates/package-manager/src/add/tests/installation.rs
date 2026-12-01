@@ -504,6 +504,7 @@ async fn add_aqua_tool_reuses_resolver_and_download_across_add_and_install() {
     config_val.store_dir = pnpm_store_dir::StoreDir::new(&store_dir);
     config_val.cache_dir = cache_dir;
     config_val.modules_dir = project_root.join("node_modules");
+    config_val.install_state_dir = config_val.modules_dir.join(".pnpm");
     config_val.lockfile_dir = Some(project_root.clone());
     let config: &'static Config = config_val.leak();
 
@@ -585,6 +586,7 @@ async fn add_aqua_tool_reuses_resolver_and_download_across_add_and_install() {
     offline_cfg.store_dir = pnpm_store_dir::StoreDir::new(&store_dir);
     offline_cfg.cache_dir = tmp.path().join("cache2");
     offline_cfg.modules_dir = project_root.join("node_modules");
+    offline_cfg.install_state_dir = offline_cfg.modules_dir.join(".pnpm");
     offline_cfg.lockfile_dir = Some(project_root.clone());
     offline_cfg.offline = true;
     offline_cfg.frozen_lockfile = Some(true);
