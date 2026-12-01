@@ -424,17 +424,22 @@ impl AddResolution<'_> {
         &self,
         config: &Config,
         http_client: &std::sync::Arc<ThrottledClient>,
-        mem_cache: &std::sync::Arc<MemCache>,
+        mem_cache: Option<&std::sync::Arc<MemCache>>,
     ) -> &pnpm_tool_registry_resolver::ToolRegistryResolver {
         self.tool_resolver.get_or_init(|| {
-            let cache = std::sync::Arc::clone(mem_cache);
-            pnpm_tool_registry_resolver::ToolRegistryResolver::new(
+            let resolver = pnpm_tool_registry_resolver::ToolRegistryResolver::new(
                 std::sync::Arc::clone(http_client),
                 config.tls.strict_ssl.unwrap_or(true),
-            )
-            .with_download_cache(move |url, integrity, bytes| {
-                cache.insert_binary_download(url, integrity, bytes);
-            })
+            );
+            match mem_cache {
+                Some(mem_cache) => {
+                    let cache = std::sync::Arc::clone(mem_cache);
+                    resolver.with_download_cache(move |url, integrity, bytes| {
+                        cache.insert_binary_download(url, integrity, bytes);
+                    })
+                }
+                None => resolver,
+            }
         })
     }
 

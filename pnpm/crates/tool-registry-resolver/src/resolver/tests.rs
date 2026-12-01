@@ -573,3 +573,34 @@ async fn hashing_stores_downloaded_bytes_in_mem_cache() {
     assert_eq!(cached, payload);
     download_mock.assert_async().await;
 }
+
+#[tokio::test]
+async fn hash_with_limit_drops_buffer_when_download_exceeds_limit() {
+    let mut server = Server::new_async().await;
+    let payload = b"0123456789abcdef";
+    let download_mock = server
+        .mock("GET", "/download/large-tool")
+        .with_body(payload.as_slice())
+        .expect(1)
+        .create_async()
+        .await;
+
+    let cached_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&cached_count);
+    let cache_fn = move |_: &str, _: &ssri::Integrity, _: Vec<u8>| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    };
+    let client = ThrottledClient::new_for_installs();
+    let url = format!("{}/download/large-tool", server.url());
+    let integrity = crate::resolver::hashing::hash_with_limit(&client, Some(&cache_fn), &url, 4)
+        .await
+        .unwrap();
+
+    let expected = ssri::IntegrityOpts::new()
+        .algorithm(ssri::Algorithm::Sha256)
+        .chain(payload)
+        .result();
+    assert_eq!(integrity, expected);
+    assert_eq!(cached_count.load(std::sync::atomic::Ordering::SeqCst), 0);
+    download_mock.assert_async().await;
+}

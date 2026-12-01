@@ -23,11 +23,9 @@ pub(super) async fn resolve_added_tool(
     // entry that catalog mode adds.
     tool_dependency_groups(inputs.owned.dependency_groups.as_deref(), &package_name)?;
     let config = inputs.add.config;
-    let resolver = inputs.resolution.tool_resolver(
-        config,
-        &inputs.owned.http_client_arc,
-        &inputs.owned.tarball_mem_cache,
-    );
+    let mem_cache = (!inputs.add.lockfile_only).then_some(&inputs.owned.tarball_mem_cache);
+    let resolver =
+        inputs.resolution.tool_resolver(config, &inputs.owned.http_client_arc, mem_cache);
     let cutoff = super::registry::add_pick_policy(inputs, request.name)?.published_by;
     let version =
         resolver.selected_version(&request, cutoff).await.map_err(AddError::ResolveTool)?;
