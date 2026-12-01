@@ -206,7 +206,7 @@ pub(super) struct SingleAddPreparation {
 pub(super) struct AddCatalogCtx {
     pub(super) catalogs: Catalogs,
     pub(super) workspace_dir: PathBuf,
-    prefix: String,
+    pub(super) prefix: String,
 }
 pub(super) struct SelectedAddPreparation {
     pub(super) catalogs: Catalogs,
