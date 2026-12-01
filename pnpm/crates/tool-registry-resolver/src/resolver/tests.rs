@@ -535,8 +535,14 @@ async fn hashing_stores_downloaded_bytes_in_mem_cache() {
         .create_async()
         .await;
 
-    let mem_cache = Arc::new(pnpm_tarball::MemCache::new());
-    let resolver = resolver(&server).with_mem_cache(Arc::clone(&mem_cache));
+    let cached_downloads = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let sink = Arc::clone(&cached_downloads);
+    let resolver = resolver(&server)
+        .with_download_cache(move |url, integrity, bytes| {
+            sink.lock()
+                .unwrap()
+                .insert((url.to_string(), integrity.to_string()), bytes);
+        });
     let result = resolver
         .resolve(&wanted("aqua:acme/tool@^1.0.0"), &ResolveOptions::default())
         .await
@@ -559,8 +565,10 @@ async fn hashing_stores_downloaded_bytes_in_mem_cache() {
         })
         .expect("host variant must be present");
 
-    let cached = mem_cache
-        .take_binary_download(&host_variant.url, &host_variant.integrity)
+    let cached = cached_downloads
+        .lock()
+        .unwrap()
+        .remove(&(host_variant.url.clone(), host_variant.integrity.to_string()))
         .expect("downloaded bytes should be cached for store ingestion");
     assert_eq!(cached, payload);
     download_mock.assert_async().await;

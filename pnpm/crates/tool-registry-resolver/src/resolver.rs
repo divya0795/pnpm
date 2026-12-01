@@ -27,7 +27,7 @@ use pnpm_resolving_resolver_base::{
     Resolver,
     WantedDependency,
 };
-use pnpm_tarball::MemCache;
+use ssri::Integrity;
 use tokio::sync::OnceCell;
 
 use crate::{
@@ -59,6 +59,9 @@ const REGISTRY_REPOSITORY: &str = "aquaproj/aqua-registry";
 /// How many pages of a repository's releases are searched.
 const MAX_PAGES: usize = 5;
 
+pub(super) type DownloadCacheFn = dyn Fn(&str, &Integrity, Vec<u8>) + Send + Sync;
+type DownloadCache = Arc<DownloadCacheFn>;
+
 /// Resolves `<alias>@aqua:<name>@<selector>`, where `<name>` is a tool of
 /// the registry.
 #[derive(Clone)]
@@ -66,7 +69,7 @@ pub struct ToolRegistryResolver {
     http_client: Arc<ThrottledClient>,
     github: GithubApi,
     registry_url: String,
-    mem_cache: Option<Arc<MemCache>>,
+    download_cache: Option<DownloadCache>,
     cache: Arc<ToolRegistryCache>,
 }
 
@@ -114,7 +117,7 @@ impl ToolRegistryResolver {
             http_client,
             github: GithubApi::new(GITHUB_API_URL, authenticate),
             registry_url: REGISTRY_URL.to_string(),
-            mem_cache: None,
+            download_cache: None,
             cache: Arc::default(),
         }
     }
@@ -128,10 +131,13 @@ impl ToolRegistryResolver {
         self
     }
 
-    /// Share downloaded binary bytes with store ingestion via `mem_cache`.
+    /// Forward downloaded binary bytes to `cache` after computing their integrity.
     #[must_use]
-    pub fn with_mem_cache(mut self, mem_cache: Arc<MemCache>) -> Self {
-        self.mem_cache = Some(mem_cache);
+    pub fn with_download_cache(
+        mut self,
+        cache: impl Fn(&str, &Integrity, Vec<u8>) + Send + Sync + 'static,
+    ) -> Self {
+        self.download_cache = Some(Arc::new(cache));
         self
     }
 }
@@ -279,9 +285,13 @@ impl ToolRegistryResolver {
                 let version = version.to_string();
                 boxed(ToolResolverError::NotInstallable { name: name.clone(), version, reason })
             })?;
-        hashing::hash_host_download(&self.http_client, self.mem_cache.as_deref(), &mut downloads)
-            .await
-            .map_err(boxed)?;
+        hashing::hash_host_download(
+            &self.http_client,
+            self.download_cache.as_deref(),
+            &mut downloads,
+        )
+        .await
+        .map_err(boxed)?;
         let variants = variants(&downloads);
         if variants.is_empty() {
             let version = version.to_string();

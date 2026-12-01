@@ -6,7 +6,6 @@ use std::{
 };
 
 use pnpm_network::ThrottledClient;
-use pnpm_tarball::MemCache;
 use ssri::{
     Algorithm,
     Integrity,
@@ -24,7 +23,7 @@ use crate::{
 /// file: hashing it would fetch a file this machine never runs.
 pub(super) async fn hash_host_download(
     http_client: &ThrottledClient,
-    mem_cache: Option<&MemCache>,
+    download_cache: Option<&super::DownloadCacheFn>,
     downloads: &mut [Download],
 ) -> Result<(), ToolResolverError> {
     let host = host();
@@ -35,7 +34,7 @@ pub(super) async fn hash_host_download(
         .map(|download| download.url.clone())
         .collect();
     for url in urls {
-        let integrity = hash(http_client, mem_cache, &url).await?;
+        let integrity = hash(http_client, download_cache, &url).await?;
         for download in downloads
             .iter_mut()
             .filter(|download| download.url == url)
@@ -49,7 +48,7 @@ pub(super) async fn hash_host_download(
 /// The hash of the file at `url`, read as it arrives.
 async fn hash(
     http_client: &ThrottledClient,
-    mem_cache: Option<&MemCache>,
+    download_cache: Option<&super::DownloadCacheFn>,
     url: &str,
 ) -> Result<Integrity, ToolResolverError> {
     let failed =
@@ -62,7 +61,7 @@ async fn hash(
         .and_then(reqwest::Response::error_for_status)
         .map_err(failed)?;
     let mut hasher = IntegrityOpts::new().algorithm(Algorithm::Sha256);
-    let mut bytes = mem_cache.map(|_| Vec::new());
+    let mut bytes = download_cache.map(|_| Vec::new());
     while let Some(chunk) = response.chunk().await.map_err(failed)? {
         hasher.input(&chunk);
         if let Some(buffer) = &mut bytes {
@@ -70,8 +69,8 @@ async fn hash(
         }
     }
     let integrity = hasher.result();
-    if let (Some(cache), Some(bytes)) = (mem_cache, bytes) {
-        cache.insert_binary_download(url, &integrity, bytes);
+    if let (Some(cache), Some(bytes)) = (download_cache, bytes) {
+        cache(url, &integrity, bytes);
     }
     Ok(integrity)
 }

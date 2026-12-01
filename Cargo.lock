@@ -7162,7 +7162,6 @@ dependencies = [
  "pnpm-lockfile",
  "pnpm-network",
  "pnpm-resolving-resolver-base",
- "pnpm-tarball",
  "pnpm-tool-protocol",
  "pretty_assertions",
  "regex",

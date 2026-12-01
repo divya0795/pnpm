@@ -427,11 +427,14 @@ impl AddResolution<'_> {
         mem_cache: &std::sync::Arc<MemCache>,
     ) -> &pnpm_tool_registry_resolver::ToolRegistryResolver {
         self.tool_resolver.get_or_init(|| {
+            let cache = std::sync::Arc::clone(mem_cache);
             pnpm_tool_registry_resolver::ToolRegistryResolver::new(
                 std::sync::Arc::clone(http_client),
                 config.tls.strict_ssl.unwrap_or(true),
             )
-            .with_mem_cache(std::sync::Arc::clone(mem_cache))
+            .with_download_cache(move |url, integrity, bytes| {
+                cache.insert_binary_download(url, integrity, bytes);
+            })
         })
     }
 
@@ -449,6 +452,7 @@ impl AddResolution<'_> {
         }
         #[cfg(not(feature = "runtime-provisioning"))]
         {
+            let _ = self;
             None
         }
     }
