@@ -25,9 +25,15 @@ pub(super) fn runtime_resolvers(
             inputs.config.tls.strict_ssl.unwrap_or(true),
         )),
         // Last, so that a built-in tool's own resolver answers for its name.
-        Box::new(ToolRegistryResolver::new(
-            Arc::clone(inputs.fetching.http_client),
-            inputs.config.tls.strict_ssl.unwrap_or(true),
-        )),
+        match inputs.fetching.tool_resolver {
+            Some(resolver) => Box::new(Arc::clone(resolver)),
+            None => Box::new(
+                ToolRegistryResolver::new(
+                    Arc::clone(inputs.fetching.http_client),
+                    inputs.config.tls.strict_ssl.unwrap_or(true),
+                )
+                .with_mem_cache(Arc::clone(inputs.fetching.tarballs)),
+            ),
+        },
     ]
 }

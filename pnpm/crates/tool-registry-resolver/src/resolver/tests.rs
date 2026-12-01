@@ -473,3 +473,95 @@ async fn an_exact_version_older_than_the_pages_reach_is_asked_for_by_tag() {
     let message = failure(&server, "aqua:acme/tool@^1.0.0", &ResolveOptions::default()).await;
     assert_eq!(message, "No release of acme/tool matches ^1.0.0");
 }
+
+#[tokio::test]
+async fn selected_version_and_resolve_share_registry_revision_entry_and_releases() {
+    let mut server = Server::new_async().await;
+    let reg_mock = server
+        .mock("GET", "/repos/aquaproj/aqua-registry/releases")
+        .match_query(Matcher::Any)
+        .with_body(new_registry_releases(1))
+        .expect(1)
+        .create_async()
+        .await;
+    let entry_mock = server
+        .mock("GET", "/registry/v5.0.0/pkgs/acme/tool/registry.yaml")
+        .with_body(ENTRY)
+        .expect(1)
+        .create_async()
+        .await;
+    let releases_mock = server
+        .mock("GET", "/repos/acme/tool/releases")
+        .match_query(Matcher::Any)
+        .with_body(two_releases(&server).to_string())
+        .expect(1)
+        .create_async()
+        .await;
+
+    let resolver = resolver(&server);
+    let spec = crate::spec::ToolSpec::parse("aqua:acme/tool@^1.0.0").unwrap();
+    let version = resolver.selected_version(&spec, None).await.unwrap();
+    assert_eq!(version, "1.3.0");
+
+    let cloned = resolver.clone();
+    let result = cloned
+        .resolve(&wanted("aqua:acme/tool@^1.0.0"), &ResolveOptions::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.id.to_string(), "tool@aqua:acme/tool@1.3.0");
+
+    reg_mock.assert_async().await;
+    entry_mock.assert_async().await;
+    releases_mock.assert_async().await;
+}
+
+#[tokio::test]
+async fn hashing_stores_downloaded_bytes_in_mem_cache() {
+    let mut server = Server::new_async().await;
+    let releases = serde_json::json!([
+        {
+            "tag_name": "v1.3.0",
+            "published_at": "2026-02-15T00:00:00Z",
+            "assets": platform_assets(&server, None),
+        },
+    ]);
+    serve(&mut server, ENTRY, releases).await;
+    let payload = b"compiled-tool-binary";
+    let download_mock = server
+        .mock("GET", Matcher::Regex("^/download/tool-".to_string()))
+        .with_body(payload.as_slice())
+        .expect(1)
+        .create_async()
+        .await;
+
+    let mem_cache = Arc::new(pnpm_tarball::MemCache::new());
+    let resolver = resolver(&server).with_mem_cache(Arc::clone(&mem_cache));
+    let result = resolver
+        .resolve(&wanted("aqua:acme/tool@^1.0.0"), &ResolveOptions::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let LockfileResolution::Variations(variations) = result.resolution else {
+        panic!("a tool resolves to variations");
+    };
+    let host = crate::resolver::result::host();
+    let host_variant = variations.variants
+        .iter()
+        .find_map(|variant| {
+            let LockfileResolution::Binary(binary) = &variant.resolution else {
+                return None;
+            };
+            let matches_host = variant.targets
+                .iter()
+                .any(|target| target.os == host.os && target.cpu == host.cpu);
+            matches_host.then_some(binary)
+        })
+        .expect("host variant must be present");
+
+    let cached = mem_cache
+        .take_binary_download(&host_variant.url, &host_variant.integrity)
+        .expect("downloaded bytes should be cached for store ingestion");
+    assert_eq!(cached, payload);
+    download_mock.assert_async().await;
+}

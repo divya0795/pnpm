@@ -2,7 +2,13 @@
 
 pub use result::RESOLVED_VIA;
 
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        Mutex,
+    },
+};
 
 use jiff::Timestamp;
 use pnpm_lockfile::{
@@ -21,6 +27,7 @@ use pnpm_resolving_resolver_base::{
     Resolver,
     WantedDependency,
 };
+use pnpm_tarball::MemCache;
 use tokio::sync::OnceCell;
 
 use crate::{
@@ -54,12 +61,48 @@ const MAX_PAGES: usize = 5;
 
 /// Resolves `<alias>@aqua:<name>@<selector>`, where `<name>` is a tool of
 /// the registry.
+#[derive(Clone)]
 pub struct ToolRegistryResolver {
     http_client: Arc<ThrottledClient>,
     github: GithubApi,
     registry_url: String,
+    mem_cache: Option<Arc<MemCache>>,
+    cache: Arc<ToolRegistryCache>,
+}
+
+#[derive(Default)]
+struct ToolRegistryCache {
     /// The registry revision this resolver reads, chosen once.
     registry_revision: OnceCell<String>,
+    entries: CacheMap<String, Entry>,
+    release_pages: CacheMap<(String, usize), Vec<Release>>,
+    releases_by_tag: CacheMap<(String, String), Option<Release>>,
+}
+
+struct CacheMap<Key, Value>(Mutex<HashMap<Key, Arc<OnceCell<Arc<Value>>>>>);
+
+impl<Key, Value> Default for CacheMap<Key, Value> {
+    fn default() -> Self {
+        Self(Mutex::new(HashMap::new()))
+    }
+}
+
+impl<Key: Eq + std::hash::Hash + Send + Sync, Value: Send + Sync> CacheMap<Key, Value> {
+    async fn get_or_try_init<Error, Fut>(
+        &self,
+        key: Key,
+        init: impl FnOnce() -> Fut + Send,
+    ) -> Result<Arc<Value>, Error>
+    where
+        Fut: std::future::Future<Output = Result<Value, Error>> + Send,
+    {
+        let cell = {
+            let mut map = self.0.lock().expect("tool registry cache lock poisoned");
+            Arc::clone(map.entry(key).or_default())
+        };
+        cell.get_or_try_init(|| async move { init().await.map(Arc::new) }).await
+            .map(Arc::clone)
+    }
 }
 
 impl ToolRegistryResolver {
@@ -71,7 +114,8 @@ impl ToolRegistryResolver {
             http_client,
             github: GithubApi::new(GITHUB_API_URL, authenticate),
             registry_url: REGISTRY_URL.to_string(),
-            registry_revision: OnceCell::new(),
+            mem_cache: None,
+            cache: Arc::default(),
         }
     }
 
@@ -81,6 +125,13 @@ impl ToolRegistryResolver {
     pub fn with_sources(mut self, github_api_url: &str, registry_url: &str) -> Self {
         self.github = GithubApi::new(github_api_url, false);
         self.registry_url = registry_url.trim_end_matches('/').to_string();
+        self
+    }
+
+    /// Share downloaded binary bytes with store ingestion via `mem_cache`.
+    #[must_use]
+    pub fn with_mem_cache(mut self, mem_cache: Arc<MemCache>) -> Self {
+        self.mem_cache = Some(mem_cache);
         self
     }
 }
@@ -169,19 +220,24 @@ impl ToolRegistryResolver {
         &self,
         spec: &ToolSpec<'_>,
         cutoff: Option<Timestamp>,
-    ) -> Result<Entry, ResolveError> {
+    ) -> Result<Arc<Entry>, ResolveError> {
         let revision =
-            self.registry_revision.get_or_try_init(|| self.newest_registry_revision(cutoff)).await?;
+            self.cache.registry_revision.get_or_try_init(|| self.newest_registry_revision(cutoff))
+                .await?;
         let url = format!("{}/{revision}/pkgs/{}/registry.yaml", self.registry_url, spec.name);
-        let yaml = self.github
-            .get(&self.http_client, &url)
-            .await
-            .map_err(ToolResolverError::Release)
-            .map_err(boxed)?;
-        Entry::parse(&yaml)
-            .map_err(|reason| {
-                boxed(ToolResolverError::Entry { name: spec.name.to_string(), reason })
-            })
+        let name = spec.name;
+        self.cache.entries.get_or_try_init(url.clone(), || async move {
+            let yaml = self.github
+                .get(&self.http_client, &url)
+                .await
+                .map_err(ToolResolverError::Release)
+                .map_err(boxed)?;
+            Entry::parse(&yaml)
+                .map_err(|reason| {
+                    boxed(ToolResolverError::Entry { name: name.to_string(), reason })
+                })
+        })
+        .await
     }
 
     /// The newest release of the registry that was published by `cutoff`, so
@@ -198,11 +254,7 @@ impl ToolRegistryResolver {
             None => true,
         };
         for page in 1..=MAX_PAGES {
-            let releases = self.github
-                .releases(&self.http_client, REGISTRY_REPOSITORY, page)
-                .await
-                .map_err(ToolResolverError::Release)
-                .map_err(boxed)?;
+            let releases = self.releases_page(REGISTRY_REPOSITORY, page).await.map_err(boxed)?;
             if let Some(release) = releases.iter().find(is_allowed) {
                 return Ok(release.tag.clone());
             }
@@ -227,7 +279,9 @@ impl ToolRegistryResolver {
                 let version = version.to_string();
                 boxed(ToolResolverError::NotInstallable { name: name.clone(), version, reason })
             })?;
-        hashing::hash_host_download(&self.http_client, &mut downloads).await.map_err(boxed)?;
+        hashing::hash_host_download(&self.http_client, self.mem_cache.as_deref(), &mut downloads)
+            .await
+            .map_err(boxed)?;
         let variants = variants(&downloads);
         if variants.is_empty() {
             let version = version.to_string();

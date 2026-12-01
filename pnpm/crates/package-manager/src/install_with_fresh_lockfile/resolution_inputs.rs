@@ -79,6 +79,7 @@ pub(crate) struct ResolverFetchContext<'a> {
     /// Where a run that fetches into the store keeps the download tasks
     /// the prefetch spawns, to wait for them.
     pub tracked: Option<&'a Arc<crate::PrefetchDownloads>>,
+    pub tool_resolver: Option<&'a Arc<dyn pnpm_resolving_resolver_base::Resolver>>,
 }
 
 pub(crate) struct ResolverRegistryContext<'a> {
